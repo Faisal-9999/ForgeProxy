@@ -3,13 +3,14 @@ package proxy
 import (
 	"log"
 	"net"
+	"sync"
 )
 
-func Proxy_start() {
-	local_addr, err := net.ResolveTCPAddr("tcp", "127.0.0.1:8080")
+func Listen(listener_address, backend_address *string) error {
+	local_addr, err := net.ResolveTCPAddr("tcp", *listener_address)
 
 	if err != nil {
-		log.Fatal("Failed to resolve local address for listener: ", err)
+		return err
 	}
 	
 	listen_conn, err := net.ListenTCP("tcp", local_addr)
@@ -17,6 +18,8 @@ func Proxy_start() {
 	if err != nil {
 		log.Fatal("Failed to start listening socket: ", err)
 	}
+
+	defer listen_conn.Close()
 
 	for {
 		client_conn, err := listen_conn.Accept() 
@@ -29,14 +32,53 @@ func Proxy_start() {
 
 		if !is_TCP {
 			log.Println("Connection is not TCP")
+			continue
 		}
 
-		go handle_connection(client_tcp_conn)
+		go handle_connection(client_tcp_conn, backend_address)
 	}
+
+	return nil
 }
 
-func handle_connection(client_conn *net.TCPConn) {
-	//CODE FOR DIALING THE BACKEND AND
-	//CREATING THE TWO COMMUNICATING LOOPS
-	//BETWEEN THE client_conn and the backend_conn
+func handle_connection(client_conn *net.TCPConn, backend_address *string) {
+	defer client_conn.Close()
+	
+	local_addr, err := net.ResolveTCPAddr("tcp", "127.0.0.1:0")
+
+	if err != nil {
+		log.Println(err)
+		return
+	}
+
+	backend_addr, err := net.ResolveTCPAddr("tcp", *backend_address)
+
+	if err != nil {
+		log.Println(err)
+		return
+	}
+	
+	backend_conn, err := net.DialTCP("tcp", local_addr, backend_addr)
+
+	if err != nil {
+		log.Println(err)
+		return
+	}
+
+	defer backend_conn.Close()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go copy_routine(client_conn, backend_conn, &wg)
+	go copy_routine(backend_conn, client_conn, &wg)
+
+	wg.Wait()
+}
+
+//THIS WILL BE THE FUNCTION FOR BACKEND -> CLIENT AND CLIENT TO BACKEND
+//DEPENDING ON WHAT I WANT TO COPY AND WRITE TO IN EACH INSTANCE OF THE 
+//FUNCTION I WILL SWAP THE SOURCE AND DESTINATON
+func copy_routine(src, dst *net.TCPConn, wg *sync.WaitGroup) {
+	defer wg.Done()
 }
