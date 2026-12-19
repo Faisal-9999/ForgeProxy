@@ -1,0 +1,3 @@
+# need to write code to run
+# go vet ./... and then go test -race ./... on project
+# In github actions
