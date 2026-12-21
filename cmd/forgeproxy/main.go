@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"forgeproxy/internal/proxy"
+	"forgeproxy/internal/backend"
 )
 
 //REMAINING WORK:
@@ -24,6 +25,8 @@ func main() {
 		flag.PrintDefaults()
 		os.Exit(2)
 	}
+
+	go backend.Backend_start(backendAddr)
 
 	if err := proxy.Listen(listenAddr, backendAddr); err != nil {
 		log.Fatal(err)
