@@ -1,0 +1,174 @@
+package proxy_test
+
+import (
+	"bytes"
+	"errors"
+	"forgeproxy/internal/backend"
+	"forgeproxy/internal/proxy"
+	"io"
+	"net"
+	"testing"
+	"time"
+)
+
+func startEchoBackend(t *testing.T, addr string) string {
+	t.Helper()
+
+	tcpAddr, err := net.ResolveTCPAddr("tcp", addr)
+	if err != nil {
+		t.Fatalf("resolve backend addr %q: %v", addr, err)
+	}
+
+	ln, err := net.ListenTCP("tcp", tcpAddr)
+	if err != nil {
+		t.Fatalf("listen backend %q: %v", addr, err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = backend.ServeEcho(ln)
+	}()
+
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-done
+	})
+
+	return ln.Addr().String()
+}
+
+func startProxy(t *testing.T, backendAddr string) string {
+	t.Helper()
+
+	tcpAddr, err := net.ResolveTCPAddr("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("resolve proxy addr: %v", err)
+	}
+
+	ln, err := net.ListenTCP("tcp", tcpAddr)
+	if err != nil {
+		t.Fatalf("listen proxy: %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = proxy.Serve(ln, backendAddr)
+	}()
+
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-done
+	})
+
+	return ln.Addr().String()
+}
+
+func makePayload(size int) []byte {
+	buf := make([]byte, size)
+	for i := range buf {
+		buf[i] = byte((i*31 + 7) & 0xff)
+	}
+	return buf
+}
+
+func assertEchoRoundTrip(t *testing.T, proxyAddr string, payload []byte) {
+	t.Helper()
+
+	conn, err := net.Dial("tcp", proxyAddr)
+	if err != nil {
+		t.Fatalf("dial proxy %s: %v", proxyAddr, err)
+	}
+	tcpConn, ok := conn.(*net.TCPConn)
+	if !ok {
+		_ = conn.Close()
+		t.Fatalf("expected *net.TCPConn, got %T", conn)
+	}
+	defer tcpConn.Close()
+
+	if err := tcpConn.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+		t.Fatalf("set deadline: %v", err)
+	}
+
+	// Write in a separate goroutine so large payloads (e.g. 8 MiB) do not
+	// deadlock when TCP send/receive buffers fill before the client reads.
+	writeErrCh := make(chan error, 1)
+	go func() {
+		if _, wErr := tcpConn.Write(payload); wErr != nil {
+			writeErrCh <- wErr
+			return
+		}
+		writeErrCh <- tcpConn.CloseWrite()
+	}()
+
+	got, readErr := io.ReadAll(tcpConn)
+	if readErr != nil {
+		t.Fatalf("read echoed payload (%d B): %v", len(payload), readErr)
+	}
+	if wErr := <-writeErrCh; wErr != nil {
+		t.Fatalf("write/CloseWrite payload (%d B): %v", len(payload), wErr)
+	}
+
+	if len(got) != len(payload) {
+		t.Fatalf("byte count mismatch: got %d, want %d", len(got), len(payload))
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("echoed payload content mismatch for %d B", len(payload))
+	}
+}
+
+func TestEchoRoundTrip(t *testing.T) {
+	backendAddr := startEchoBackend(t, "127.0.0.1:0")
+	proxyAddr := startProxy(t, backendAddr)
+
+	cases := []struct {
+		name string
+		size int
+	}{
+		{name: "1B", size: 1},
+		{name: "64KiB", size: 64 * 1024},
+		{name: "8MiB", size: 8 * 1024 * 1024},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertEchoRoundTrip(t, proxyAddr, makePayload(tc.size))
+		})
+	}
+}
+
+func TestDeadBackendClosesClientAndServesNext(t *testing.T) {
+	// Reserve an ephemeral address, then immediately close it so nothing listens.
+	tmpLn, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("reserve dead backend addr: %v", err)
+	}
+	backendAddr := tmpLn.Addr().String()
+	if err := tmpLn.Close(); err != nil {
+		t.Fatalf("close temp listener: %v", err)
+	}
+
+	proxyAddr := startProxy(t, backendAddr)
+
+	// Client 1 connects while nothing listens on backendAddr: proxy must close it.
+	c1, err := net.Dial("tcp", proxyAddr)
+	if err != nil {
+		t.Fatalf("dial proxy for dead-backend test: %v", err)
+	}
+	defer c1.Close()
+
+	if err := c1.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+
+	var buf [16]byte
+	n, err := c1.Read(buf[:])
+	if n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("expected clean close (0, io.EOF) on dead backend, got (%d, %v)", n, err)
+	}
+
+	// Bring a live echo backend up on the same address; the same proxy must serve Client 2.
+	startEchoBackend(t, backendAddr)
+	assertEchoRoundTrip(t, proxyAddr, makePayload(4096))
+}
