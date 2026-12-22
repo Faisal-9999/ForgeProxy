@@ -1,6 +1,8 @@
 package backend
 
 import (
+	"forgeproxy/internal/framing"
+	"io"
 	"log"
 	"net"
 )
@@ -36,6 +38,22 @@ func Backend_start(backend_addr *string) {
 	}
 }
 
-func handle(client *net.TCPConn) {
+func handle(proxy *net.TCPConn) {
 	
+	for {
+		read_bytes, err := framing.Readframe(proxy)
+
+		if err := framing.Writeframe(proxy, read_bytes); err != nil {
+			log.Println("Error occurred writing to proxy: ", err)
+			proxy.Close()
+			return
+		}
+
+		if err != nil {
+			if err == io.EOF {
+				proxy.CloseWrite()
+				break
+			}
+		}
+	}
 }

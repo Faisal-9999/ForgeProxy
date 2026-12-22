@@ -83,7 +83,9 @@ func copy_routine(src, dst *net.TCPConn, wg *sync.WaitGroup) {
 	const BUFFER_SIZE int = 1024
 
 	buffer := make([]byte, BUFFER_SIZE)
-	bytes_written := 0
+
+
+	
 	bytes_read := 0
 	//NEED TO ADD CONNECTION CLOSING CODE
 	
@@ -92,31 +94,25 @@ func copy_routine(src, dst *net.TCPConn, wg *sync.WaitGroup) {
 		bytes_read += n_read
 
 		if n_read > 0 {
-			n_written, dst_err := dst.Write(buffer[bytes_written % BUFFER_SIZE:])
-
-			bytes_written += n_written
+			_, dst_err := dst.Write(buffer[:bytes_read % BUFFER_SIZE])
 
 			//SINCE WRITE SIDE CAN'T HIT AN IO.EOF in the case of a closed connection
 			//IT CAN EITHER GET AN ECONNRESET OR AN EPIPE I NEED TO CHECK != nil so as long
 			//as there's an error I just kill both connections
 			if dst_err != nil {
 				log.Println("Err: ", dst_err)
-				src.CloseWrite()
-				dst.CloseWrite()
 				return
 			}
 		}
 
 		if src_err != io.EOF && src_err != nil {
 			log.Println("Err: ", src_err)
-			src.CloseWrite()
-			dst.CloseWrite()
 			return
 		}
 
 		if src_err == io.EOF {
 			dst.CloseWrite()
-			return
+			break
 		}
 	}
 }
