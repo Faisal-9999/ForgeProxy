@@ -1,98 +1,98 @@
 package proxy
 
 import (
-	"forgeproxy/internal/framing"
+	"errors"
+	"io"
 	"log"
 	"net"
 	"sync"
 )
 
-func Listen(listener_address, backend_address *string) error {
-	local_addr, err := net.ResolveTCPAddr("tcp", *listener_address)
+const copyBufferSize = 32 * 1024
 
+// Listen binds listenAddr and relays accepted TCP connections to backendAddr.
+func Listen(listenAddr, backendAddr string) error {
+	localAddr, err := net.ResolveTCPAddr("tcp", listenAddr)
 	if err != nil {
 		return err
 	}
-	
-	listen_conn, err := net.ListenTCP("tcp", local_addr)
 
+	ln, err := net.ListenTCP("tcp", localAddr)
 	if err != nil {
-		log.Fatal("Failed to start listening socket: ", err)
+		return err
 	}
+	defer ln.Close()
 
-	defer listen_conn.Close()
+	return Serve(ln, backendAddr)
+}
 
+// Serve accepts TCP connections on ln and relays each to backendAddr until ln is closed.
+func Serve(ln *net.TCPListener, backendAddr string) error {
 	for {
-		client_conn, err := listen_conn.Accept() 
-
+		clientConn, err := ln.AcceptTCP()
 		if err != nil {
-			log.Println(err)
-		}
-
-		client_tcp_conn, is_TCP := client_conn.(*net.TCPConn) 
-
-		if !is_TCP {
-			log.Println("Connection is not TCP")
+			if errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			log.Println("accept error:", err)
 			continue
 		}
 
-		go handle_connection(client_tcp_conn, backend_address)
+		go handleConnection(clientConn, backendAddr)
 	}
-
-	return nil
 }
 
-func handle_connection(client_conn *net.TCPConn, backend_address *string) {
-	defer client_conn.Close()
-	
-	local_addr, err := net.ResolveTCPAddr("tcp", "127.0.0.1:0")
+func handleConnection(clientConn *net.TCPConn, backendAddr string) {
+	defer clientConn.Close()
 
+	remoteAddr, err := net.ResolveTCPAddr("tcp", backendAddr)
 	if err != nil {
-		log.Println(err)
+		log.Println("resolve backend error:", err)
 		return
 	}
 
-	backend_addr, err := net.ResolveTCPAddr("tcp", *backend_address)
-
+	backendConn, err := net.DialTCP("tcp", nil, remoteAddr)
 	if err != nil {
-		log.Println(err)
+		log.Println("dial backend error:", err)
 		return
 	}
-	
-	backend_conn, err := net.DialTCP("tcp", local_addr, backend_addr)
-
-	if err != nil {
-		log.Println(err)
-		return
-	}
-
-	defer backend_conn.Close()
+	defer backendConn.Close()
 
 	var wg sync.WaitGroup
 	wg.Add(2)
 
-	go copy_routine(client_conn, backend_conn, &wg)
-	go copy_routine(backend_conn, client_conn, &wg)
+	go copyRoutine(clientConn, backendConn, &wg)
+	go copyRoutine(backendConn, clientConn, &wg)
 
 	wg.Wait()
 }
 
-func copy_routine(src, dst *net.TCPConn, wg *sync.WaitGroup) {
+func copyRoutine(src, dst *net.TCPConn, wg *sync.WaitGroup) {
 	defer wg.Done()
-	
-	for {
-		received_bytes, err := framing.Readframe(src)
 
-		if err != nil {
-			log.Println("Err: ", err)
-			dst.CloseWrite()
+	buf := make([]byte, copyBufferSize)
+	for {
+		n, srcErr := src.Read(buf)
+		if n > 0 {
+			if _, dstErr := dst.Write(buf[:n]); dstErr != nil {
+				log.Println("write error:", dstErr)
+				_ = src.Close()
+				_ = dst.Close()
+				return
+			}
+		}
+
+		if srcErr == io.EOF {
+			_ = dst.CloseWrite()
 			return
 		}
 
-		err = framing.Writeframe(dst, received_bytes)
-
-		if err != nil {
-			log.Println("Err: ", err)
+		if srcErr != nil {
+			if !errors.Is(srcErr, net.ErrClosed) {
+				log.Println("read error:", srcErr)
+			}
+			_ = src.Close()
+			_ = dst.Close()
 			return
 		}
 	}

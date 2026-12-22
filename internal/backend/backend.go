@@ -1,60 +1,43 @@
 package backend
 
 import (
-	"forgeproxy/internal/framing"
+	"errors"
 	"log"
 	"net"
 )
 
-//THIS WILL CONTAIN ALL THE BACKEND CODE FOR REPLYING TO USER AND HANDLING
-//COMMUNICATION ON THE BACKEND SIDE OF THINGS
+const echoBufferSize = 32 * 1024
 
-
-func Backend_start(backend_addr *string) {
-	local_addr, err := net.ResolveTCPAddr("tcp", *backend_addr)
-
-	if err != nil {
-		log.Println("Error resolving local address for backend: ", err)
-		return
-	}
-	
-	fd_backend, err := net.ListenTCP("tcp", local_addr)
-
-	if err != nil {
-		log.Println("Error creating listeneer for backend: ", err)
-		return
-	}
-
+// ServeEcho accepts TCP connections on ln and echoes all bytes back until EOF.
+func ServeEcho(ln *net.TCPListener) error {
 	for {
-		client_conn, err := fd_backend.AcceptTCP()
-
+		conn, err := ln.AcceptTCP()
 		if err != nil {
-			log.Println("Error accepting client: ", err)
+			if errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			log.Println("backend accept error:", err)
 			continue
 		}
 
-		go handle(client_conn)
+		go handleEcho(conn)
 	}
 }
 
-func handle(proxy *net.TCPConn) {
+func handleEcho(conn *net.TCPConn) {
+	defer conn.Close()
 
-	defer proxy.Close()
+	buf := make([]byte, echoBufferSize)
+	for {
+		n, readErr := conn.Read(buf)
+		if n > 0 {
+			if _, writeErr := conn.Write(buf[:n]); writeErr != nil {
+				return
+			}
+		}
 
-	//RECEIVES PAYLOAD
-	read_bytes, err := framing.Readframe(proxy)
-
-	if err != nil {
-		log.Println("ERR: ", err)
-		return
+		if readErr != nil {
+			return
+		}
 	}
-
-	//SENDS IT BACK
-	if err := framing.Writeframe(proxy, read_bytes); err != nil {
-		log.Println("Error occurred writing to proxy: ", err)
-		return
-	}
-
-	//RECEIVES CLOSING MESSAGE (FIN)
-	_, err = framing.Readframe(proxy)
 }

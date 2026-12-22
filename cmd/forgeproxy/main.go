@@ -3,17 +3,10 @@ package main
 import (
 	"flag"
 	"fmt"
+	"forgeproxy/internal/proxy"
 	"log"
 	"os"
-	"forgeproxy/internal/proxy"
-	"forgeproxy/internal/backend"
 )
-
-//REMAINING WORK:
-//BIDIRECTIONAL COPY BETWEEN CLIENT AND BACKEND
-//Working echo between client and backend
-//NEED TO PASS TESTS 1B, 64KiB, 8MB
-//Github actions yaml file
 
 func main() {
 	listenAddr := flag.String("listen", ":8080", "address to listen on (e.g. :8080 or 127.0.0.1:8080)")
@@ -26,9 +19,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	go backend.Backend_start(backendAddr)
-
-	if err := proxy.Listen(listenAddr, backendAddr); err != nil {
+	if err := proxy.Listen(*listenAddr, *backendAddr); err != nil {
 		log.Fatal(err)
 	}
 }
