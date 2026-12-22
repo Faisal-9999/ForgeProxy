@@ -41,19 +41,26 @@ func Client_start(proxy_addr string, send_bytes_size int) {
 		}
 	}
 
-	for {
-		if err := framing.Writeframe(proxy_conn, send_bytes); err != nil {
-			log.Println("Write to proxy failed: ", err)
-			return
-		}
-	
-		received_bytes, err = framing.Readframe(proxy_conn)
-	
-		if err != nil {
-			break
-		}
+	//send bytes
+	if err := framing.Writeframe(proxy_conn, send_bytes); err != nil {
+		log.Println("Write to proxy failed: ", err)
+		return
 	}
 
+	//close writer channel, SEND FIN
+	proxy_conn.CloseWrite()
+
+	//read payload
+	received_bytes, err = framing.Readframe(proxy_conn)
+
+	if err != nil {
+		log.Println("Unexpected shutdown: ", err)
+		return
+	}
+
+	//SECOND READ RECEIVES io.EOF
+	_, err = framing.Readframe(proxy_conn)
+	
 	if len(received_bytes) != len(send_bytes) {
 		log.Println("Round trip failed, mismatching number of bytes")
 		return
@@ -62,9 +69,10 @@ func Client_start(proxy_addr string, send_bytes_size int) {
 	for i, _ := range(send_bytes) {
 		if send_bytes[i] != received_bytes[i] {
 			log.Println("Roundtrip failed, received bytes")
-			break
+			return
 		}
 	}
 
+	log.Println("Roundtrip passed")
 	
 }
