@@ -6,7 +6,7 @@ import (
 	"io"
 )
 
-const MaxFrame = 2000000
+const MaxFrame = 16000000
 var (
 	ErrFrameTooLarge  error = errors.New("FRAME IS OVER THE MAXIMUM SIZE")
 	ErrTruncatedFrame error = errors.New("INCOMPLETE FRAME")
