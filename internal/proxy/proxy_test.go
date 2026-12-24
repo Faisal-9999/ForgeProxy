@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func startEchoBackend(t *testing.T, addr string) string {
+func startBackend(t *testing.T, addr string, serve func(*net.TCPListener) error) string {
 	t.Helper()
 
 	tcpAddr, err := net.ResolveTCPAddr("tcp", addr)
@@ -27,7 +27,7 @@ func startEchoBackend(t *testing.T, addr string) string {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = backend.ServeEcho(ln)
+		_ = serve(ln)
 	}()
 
 	t.Cleanup(func() {
@@ -36,6 +36,11 @@ func startEchoBackend(t *testing.T, addr string) string {
 	})
 
 	return ln.Addr().String()
+}
+
+func startEchoBackend(t *testing.T, addr string) string {
+	t.Helper()
+	return startBackend(t, addr, backend.ServeEcho)
 }
 
 func startProxy(t *testing.T, backendAddr string) string {
@@ -168,7 +173,126 @@ func TestDeadBackendClosesClientAndServesNext(t *testing.T) {
 		t.Fatalf("expected clean close (0, io.EOF) on dead backend, got (%d, %v)", n, err)
 	}
 
-	// Bring a live echo backend up on the same address; the same proxy must serve Client 2.
 	startEchoBackend(t, backendAddr)
 	assertEchoRoundTrip(t, proxyAddr, makePayload(4096))
+}
+
+func TestDrainThenReply(t *testing.T) {
+	addr := "127.0.0.1:0"
+
+	backendAddr := startBackend(t, addr, backend.ServeDrainThenReply)
+	proxyAddr := startProxy(t, backendAddr)
+
+	resolvedProxyAddr, err := net.ResolveTCPAddr("tcp", proxyAddr)
+
+	if err != nil {
+		t.Fatal("Proxy Address Resolution Failed: ", err)
+	}
+
+	resolvedLocalAddr, err := net.ResolveTCPAddr("tcp", addr)
+
+	if err != nil {
+		t.Fatal("Local Address Resolution Failed: ", err)
+	}
+	
+	clientConn, err := net.DialTCP("tcp", resolvedLocalAddr, resolvedProxyAddr)
+
+	if err != nil {
+		t.Fatal("Dial failed: ", err)
+	}
+
+	defer clientConn.Close()
+
+	clientConn.SetWriteDeadline(time.Now().Add(time.Second * 15))
+	
+	if _, err := clientConn.Write([]byte("Message")); err != nil {
+		t.Fatal("Error Writing to backend: ", err)
+	}
+
+	if err := clientConn.CloseWrite(); err != nil {
+		t.Fatal("CloseWrite Failed: ", err)
+	}
+
+	bytesRead := 0
+	buffer := make([]byte, 10)
+
+	clientConn.SetReadDeadline(time.Now().Add(time.Second * 15))
+	
+	for {
+		n, err := clientConn.Read(buffer[bytesRead:])
+		
+		bytesRead += n
+		
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				t.Error("Non-io.EOF Error: ", err)
+				break
+			}
+			
+			break
+		}
+	}
+
+	if bytesRead != 2 {
+		t.Error("Lost bytes")
+	}
+
+	if bytes.Equal([]byte("OK"), buffer) {
+		t.Error("Bytes Mismatch")
+	}
+}
+
+func TestSendThenClose(t *testing.T) {
+	addr := "127.0.0.1:0"
+
+	backendAddr := startBackend(t, addr, backend.ServeSendThenClose)
+	proxyAddr := startProxy(t, backendAddr)
+
+	resolvedProxyAddr, err := net.ResolveTCPAddr("tcp", proxyAddr)
+
+	if err != nil {
+		t.Fatal("Proxy Address Resolution Failed: ", err)
+	}
+
+	resolvedLocalAddr, err := net.ResolveTCPAddr("tcp", addr)
+
+	if err != nil {
+		t.Fatal("Local Address Resolution Failed: ", err)
+	}
+	
+	clientConn, err := net.DialTCP("tcp", resolvedLocalAddr, resolvedProxyAddr)
+
+	if err != nil {
+		t.Fatal("Dial failed: ", err)
+	}
+
+	defer clientConn.Close()
+
+	bytesRead := 0
+	buffer := make([]byte, 10)
+
+	clientConn.SetReadDeadline(time.Now().Add(time.Second * 15))
+	
+	for {
+		n, err := clientConn.Read(buffer[bytesRead:])
+		
+		bytesRead += n
+		
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				t.Error("Non-io.EOF Error: ", err)
+				break
+			}
+			
+			break
+		}
+	}
+
+	if bytesRead != 2 {
+		t.Error("Lost bytes")
+	}
+
+	if bytes.Equal([]byte("OK"), buffer) {
+		t.Error("Bytes Mismatch")
+	}
 }

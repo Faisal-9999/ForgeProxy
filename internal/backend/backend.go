@@ -42,6 +42,8 @@ func ServeEcho(ln *net.TCPListener) error {
 	return <- error_channel
 }
 
+//THIS PROVES THAT CLOSING client -> BACKEND
+//DOESNT CLOSE BACKEND -> client
 func ServeDrainThenReply(ln *net.TCPListener) error {
 	error_channel := make(chan error, 1)
 	client_channel := make(chan *net.TCPConn, 32)
@@ -53,6 +55,27 @@ func ServeDrainThenReply(ln *net.TCPListener) error {
 	}
 
 	return <- error_channel
+}
+
+func ServeSendThenClose(ln *net.TCPListener) error {
+	error_channel := make(chan error, 1)
+	client_channel := make(chan *net.TCPConn, 32)
+	
+	go Serve(ln, client_channel, error_channel)
+
+	for client := range(client_channel) {
+		go handleSendThenClose(client)
+	}
+
+	return <- error_channel
+}
+
+func handleSendThenClose(client *net.TCPConn) {
+	defer client.Close()
+
+	if _, err := client.Write([]byte("OK")); err != nil {
+		log.Println("Error sending then closing: ", err)
+	}
 }
 
 //IN THE CASE THAT WE GET AN io.EOF from the proxy
