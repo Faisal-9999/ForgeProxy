@@ -237,7 +237,7 @@ func TestDrainThenReply(t *testing.T) {
 		t.Error("Lost bytes")
 	}
 
-	if bytes.Equal([]byte("OK"), buffer) {
+	if !bytes.Equal([]byte("OK"), buffer[:bytesRead]) {
 		t.Error("Bytes Mismatch")
 	}
 }
@@ -292,7 +292,7 @@ func TestSendThenClose(t *testing.T) {
 		t.Error("Lost bytes")
 	}
 
-	if bytes.Equal([]byte("OK"), buffer) {
+	if !bytes.Equal([]byte("OK"), buffer[:bytesRead]) {
 		t.Error("Bytes Mismatch")
 	}
 }
