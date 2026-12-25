@@ -3,10 +3,12 @@ package proxy_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"forgeproxy/internal/backend"
 	"forgeproxy/internal/proxy"
 	"io"
 	"net"
+	"sync"
 	"testing"
 	"time"
 )
@@ -294,5 +296,83 @@ func TestSendThenClose(t *testing.T) {
 
 	if !bytes.Equal([]byte("OK"), buffer[:bytesRead]) {
 		t.Error("Bytes Mismatch")
+	}
+}
+
+func TestEcho200(t *testing.T) {
+	addr := "127.0.0.1:0"
+
+	backendAddr := startBackend(t, addr, backend.ServeEcho)
+	proxyAddr := startProxy(t, backendAddr)
+
+	var wg sync.WaitGroup
+	errChan := make(chan error, 200)
+
+	for i := range(200) {
+		
+		wg.Add(1)
+		
+		go func(wg *sync.WaitGroup, errChan chan error, id int) {
+			defer wg.Done()
+			
+			proxAddr, err := net.ResolveTCPAddr("tcp", proxyAddr)
+
+			if err != nil {
+				errChan <- err
+				return
+			}
+			localAddr, err := net.ResolveTCPAddr("tcp", addr)
+
+			if err != nil {
+				errChan <- err
+				return
+			}
+			
+			fd, err := net.DialTCP("tcp", localAddr, proxAddr)
+
+			if err != nil {
+				errChan <- err
+				return
+			}
+
+			defer fd.Close()
+
+			message := fmt.Sprintf("SENDING MESSAGE %d", i)
+
+			if err := fd.SetWriteDeadline(time.Now().Add(time.Second * 5)); err != nil {
+				errChan <- err
+				return
+			}
+			
+			if _, err := fd.Write([]byte(message)); err != nil {
+				errChan <- err
+				return
+			}
+
+			fd.CloseWrite()
+
+			if err := fd.SetReadDeadline(time.Now().Add(time.Second * 5)); err != nil {
+				errChan <- err
+				return
+			}
+			
+			bytesRead, err := io.ReadAll(fd)
+
+			if err != nil {
+				errChan <- err
+				return
+			}
+
+			if !bytes.Equal(bytesRead, []byte(message)) {
+				unequalByteError := errors.New("Bytes mismatch in length or content")
+				errChan <- unequalByteError
+			}
+		}(&wg, errChan, i)
+	}
+
+	wg.Wait()
+
+	if len(errChan) != 0 {
+		t.Errorf("Error Occurred During 200 Echo")
 	}
 }
