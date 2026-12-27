@@ -8,7 +8,9 @@ import (
 	"forgeproxy/internal/proxy"
 	"io"
 	"net"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -374,5 +376,95 @@ func TestEcho200(t *testing.T) {
 
 	if len(errChan) != 0 {
 		t.Errorf("Error Occurred During 200 Echo")
+	}
+}
+
+func serveCountingEcho(ln *net.TCPListener, active *atomic.Int64) error {
+	for {
+		conn, err := ln.AcceptTCP()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+		active.Add(1)
+		go func(c *net.TCPConn) {
+			defer active.Add(-1)
+			defer c.Close()
+			buf := make([]byte, 32*1024)
+			for {
+				n, readErr := c.Read(buf)
+				if n > 0 {
+					if _, writeErr := c.Write(buf[:n]); writeErr != nil {
+						return
+					}
+				}
+				if readErr != nil {
+					return
+				}
+			}
+		}(conn)
+	}
+}
+
+func TestOneMBSilenceClose(t *testing.T) {
+	addr := "127.0.0.1:0"
+
+	var activeBackend atomic.Int64
+	backendAddr := startBackend(t, addr, func(ln *net.TCPListener) error {
+		return serveCountingEcho(ln, &activeBackend)
+	})
+	proxyAddr := startProxy(t, backendAddr)
+
+	baseline := runtime.NumGoroutine()
+
+	resolvedProxyAddr, err := net.ResolveTCPAddr("tcp", proxyAddr)
+	if err != nil {
+		t.Fatalf("resolve proxy addr: %v", err)
+	}
+
+	fd, err := net.DialTCP("tcp", nil, resolvedProxyAddr)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+
+	if err := fd.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		_ = fd.Close()
+		t.Fatalf("set write deadline: %v", err)
+	}
+
+	buf := makePayload(1 << 20)
+	if _, err := fd.Write(buf); err != nil {
+		_ = fd.Close()
+		t.Fatalf("write 1 MiB payload: %v", err)
+	}
+
+	if err := fd.Close(); err != nil {
+		t.Fatalf("close client conn: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	var after int
+	var openBackends int64
+	for {
+		after = runtime.NumGoroutine()
+		openBackends = activeBackend.Load()
+		if openBackends == 0 && after <= baseline {
+			break
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Logf("goroutines before=%d after=%d activeBackend=%d", baseline, after, openBackends)
+
+	if openBackends != 0 {
+		t.Errorf("leaked backend connections: got %d, want 0", openBackends)
+	}
+	if after > baseline {
+		t.Errorf("leaked goroutines: before=%d after=%d (did not recover within 2s)", baseline, after)
 	}
 }
