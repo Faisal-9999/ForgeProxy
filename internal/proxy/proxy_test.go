@@ -307,6 +307,12 @@ func TestEcho200(t *testing.T) {
 	backendAddr := startBackend(t, addr, backend.ServeEcho)
 	proxyAddr := startProxy(t, backendAddr)
 
+	// Warm up one round-trip so ServeEcho's internal accept goroutine is running
+	// before sampling the goroutine baseline.
+	assertEchoRoundTrip(t, proxyAddr, []byte("warmup"))
+
+	baseline := runtime.NumGoroutine()
+
 	var wg sync.WaitGroup
 	errChan := make(chan error, 200)
 
@@ -376,6 +382,22 @@ func TestEcho200(t *testing.T) {
 
 	if len(errChan) != 0 {
 		t.Errorf("Error Occurred During 200 Echo")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	var after int
+	for {
+		after = runtime.NumGoroutine()
+		if after <= baseline || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Logf("TestEcho200 goroutines before=%d after=%d", baseline, after)
+
+	if after > baseline {
+		t.Errorf("leaked goroutines after 200 echo: before=%d after=%d", baseline, after)
 	}
 }
 
