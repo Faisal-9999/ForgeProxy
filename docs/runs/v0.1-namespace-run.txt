@@ -1,0 +1,52 @@
+# ForgeProxy v0.1 Manual Namespace Run (ns1 -> ns2)
+
+Date: Tue Dec 29, 2026
+Topology:
+- ns1: 10.0.0.1/24 (veth1) — client
+- ns2: 10.0.0.2/24 (veth2) — ForgeProxy (10.0.0.2:8080) + echo backend (127.0.0.1:9000)
+
+## Build
+```bash
+go build -o /tmp/forgeproxy ./cmd/forgeproxy
+```
+
+## Proxy (ns2)
+```bash
+sudo ip netns exec ns2 /tmp/forgeproxy -listen 10.0.0.2:8080 -backend 127.0.0.1:9000
+```
+
+## Backend (ns2)
+```bash
+sudo ip netns exec ns2 python3 -c '
+import socket
+s = socket.create_server(("127.0.0.1", 9000))
+c, addr = s.accept()
+total = 0
+while data := c.recv(65536):
+    c.sendall(data)
+    total += len(data)
+c.shutdown(socket.SHUT_WR)
+c.close()
+s.close()
+print(f"backend (ns2): echoed {total} bytes from {addr}", flush=True)
+'
+```
+Output:
+```text
+backend (ns2): echoed 65536 bytes from ('127.0.0.1', 33544)
+```
+
+## Client (ns1)
+```bash
+dd if=/dev/urandom bs=1024 count=64 2>/dev/null > /tmp/fp_sent.bin
+sudo ip netns exec ns1 nc -N 10.0.0.2 8080 < /tmp/fp_sent.bin > /tmp/fp_recv.bin
+wc -c /tmp/fp_sent.bin /tmp/fp_recv.bin
+cmp /tmp/fp_sent.bin /tmp/fp_recv.bin && echo "BYTE-EXACT MATCH"
+```
+Output:
+```text
+ 65536 /tmp/fp_sent.bin
+ 65536 /tmp/fp_recv.bin
+131072 total
+BYTE-EXACT MATCH
+```
