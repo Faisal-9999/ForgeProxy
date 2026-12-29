@@ -307,8 +307,8 @@ func TestEcho200(t *testing.T) {
 	backendAddr := startBackend(t, addr, backend.ServeEcho)
 	proxyAddr := startProxy(t, backendAddr)
 
-	// Warm up one round-trip so ServeEcho's internal accept goroutine is running
-	// before sampling the goroutine baseline.
+	//This is to make sure ServeEcho goroutine is active as well
+	//baseline of 5 goroutines backend, proxy, ServeEcho, the go test routine as well, as TestEcho200 routine
 	assertEchoRoundTrip(t, proxyAddr, []byte("warmup"))
 
 	baseline := runtime.NumGoroutine()
