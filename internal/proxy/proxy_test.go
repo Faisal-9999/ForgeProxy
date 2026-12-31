@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -49,6 +50,11 @@ func startEchoBackend(t *testing.T, addr string) string {
 
 func startProxy(t *testing.T, backendAddr string) string {
 	t.Helper()
+	return startProxyPool(t, []string{backendAddr})
+}
+
+func startProxyPool(t *testing.T, backendAddrs []string) string {
+	t.Helper()
 
 	tcpAddr, err := net.ResolveTCPAddr("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -60,10 +66,12 @@ func startProxy(t *testing.T, backendAddr string) string {
 		t.Fatalf("listen proxy: %v", err)
 	}
 
+	pool := backend.InitBackendPool(backendAddrs)
+
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = proxy.Serve(ln, backendAddr)
+		_ = proxy.Serve(ln, pool)
 	}()
 
 	t.Cleanup(func() {
@@ -489,4 +497,58 @@ func TestOneMBSilenceClose(t *testing.T) {
 	if after > baseline {
 		t.Errorf("leaked goroutines: before=%d after=%d (did not recover within 2s)", baseline, after)
 	}
+}
+
+func Test300ClientsBackendID(t *testing.T) {
+
+	var pool []string
+
+	for i := range(3) {
+		resolvedAddr, err := net.ResolveTCPAddr("tcp", "127.0.0.1:0")
+
+		if err != nil {
+			t.Fatal("Err: ", err)
+		}
+		
+		listener, err := net.ListenTCP("tcp", resolvedAddr)
+
+		if err != nil {
+			t.Fatal("Error: ", err)
+		}
+
+		pool = append(pool, listener.Addr().String())
+		
+		go backend.ServeIdentifiable(listener, strconv.Itoa(i + 1))
+	}
+
+	proxyAddr := startProxyPool(t, pool)
+
+	numCheck := make(map[string]int)
+
+	for range(300) {
+		fd, err := net.Dial("tcp", proxyAddr)
+
+		if err != nil {
+			t.Fatal("3 backend connection failed")
+		}
+
+		defer fd.Close()
+
+		bytes, err := io.ReadAll(fd)
+
+		if err != nil {
+			t.Fatal("Byte receive failure from 3 backends")
+		}
+
+		numCheck[string(bytes)]++
+	}
+
+	t.Logf("backend counts: 1=%d 2=%d 3=%d", numCheck["1"], numCheck["2"], numCheck["3"])
+
+	if numCheck["1"] != 100 || numCheck["2"] != 100 || numCheck["3"] != 100 {
+		t.Fatalf("Unequal Load balancing")
+	}
+
+	
+	
 }

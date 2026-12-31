@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"errors"
+	"forgeproxy/internal/backend"
 	"io"
 	"log"
 	"net"
@@ -10,24 +11,29 @@ import (
 
 const copyBufferSize = 32 * 1024
 
-// Listen binds listenAddr and relays accepted TCP connections to backendAddr.
-func Listen(listenAddr, backendAddr string) error {
+var backendPoolMutex sync.Mutex
+var scheduleIndex int = 0
+
+func Listen(listenAddr string, backendAddr []string) error {
+	backendPool := backend.InitBackendPool(backendAddr)
+
 	localAddr, err := net.ResolveTCPAddr("tcp", listenAddr)
 	if err != nil {
 		return err
 	}
 
 	ln, err := net.ListenTCP("tcp", localAddr)
+
 	if err != nil {
 		return err
 	}
+
 	defer ln.Close()
 
-	return Serve(ln, backendAddr)
+	return Serve(ln, backendPool)
 }
 
-// Serve accepts TCP connections on ln and relays each to backendAddr until ln is closed.
-func Serve(ln *net.TCPListener, backendAddr string) error {
+func Serve(ln *net.TCPListener, pool []backend.Backend) error {
 	for {
 		clientConn, err := ln.AcceptTCP()
 		if err != nil {
@@ -38,7 +44,15 @@ func Serve(ln *net.TCPListener, backendAddr string) error {
 			continue
 		}
 
-		go handleConnection(clientConn, backendAddr)
+		backendAddr := schedule(pool, &backendPoolMutex, &scheduleIndex)
+
+		if backendAddr == nil {
+			log.Println("No healthy backends found in the pool")
+			clientConn.Close()
+			continue
+		}
+
+		go handleConnection(clientConn, *backendAddr)
 	}
 }
 
