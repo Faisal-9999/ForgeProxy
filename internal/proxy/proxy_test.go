@@ -532,8 +532,6 @@ func Test300ClientsBackendID(t *testing.T) {
 			t.Fatal("3 backend connection failed")
 		}
 
-		defer fd.Close()
-
 		bytes, err := io.ReadAll(fd)
 
 		if err != nil {
@@ -541,6 +539,8 @@ func Test300ClientsBackendID(t *testing.T) {
 		}
 
 		numCheck[string(bytes)]++
+
+		fd.Close()
 	}
 
 	t.Logf("backend counts: 1=%d 2=%d 3=%d", numCheck["1"], numCheck["2"], numCheck["3"])

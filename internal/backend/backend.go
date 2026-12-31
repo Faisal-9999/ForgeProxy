@@ -15,7 +15,7 @@ type Backend struct {
 }
 
 func InitBackendPool(backendAddrs []string) []Backend {
-	backendPool := make([]Backend, 10)
+	backendPool := make([]Backend, 0)
 
 	for _, backendString := range backendAddrs {
 
