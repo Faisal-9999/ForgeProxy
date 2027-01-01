@@ -14,8 +14,8 @@ type Backend struct {
 	Healthy bool
 }
 
-func InitBackendPool(backendAddrs []string) []Backend {
-	backendPool := make([]Backend, 0)
+func InitBackendPool(backendAddrs []string, backendSize int) []Backend {
+	backendPool := make([]Backend, 0, backendSize)
 
 	for _, backendString := range backendAddrs {
 

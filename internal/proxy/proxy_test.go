@@ -55,6 +55,11 @@ func startProxy(t *testing.T, backendAddr string) string {
 
 func startProxyPool(t *testing.T, backendAddrs []string) string {
 	t.Helper()
+	return startProxyPoolWithTimeout(t, backendAddrs, 2*time.Second)
+}
+
+func startProxyPoolWithTimeout(t *testing.T, backendAddrs []string, dialTimeout time.Duration) string {
+	t.Helper()
 
 	tcpAddr, err := net.ResolveTCPAddr("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -66,12 +71,16 @@ func startProxyPool(t *testing.T, backendAddrs []string) string {
 		t.Fatalf("listen proxy: %v", err)
 	}
 
-	pool := backend.InitBackendPool(backendAddrs)
+	pool := &proxy.Pool{
+		BackendPoolMutex: &sync.Mutex{},
+		ScheduleIndex:    0,
+		Backends:         backend.InitBackendPool(backendAddrs, len(backendAddrs)),
+	}
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = proxy.Serve(ln, pool)
+		_ = proxy.Serve(ln, pool, dialTimeout)
 	}()
 
 	t.Cleanup(func() {
@@ -548,7 +557,37 @@ func Test300ClientsBackendID(t *testing.T) {
 	if numCheck["1"] != 100 || numCheck["2"] != 100 || numCheck["3"] != 100 {
 		t.Fatalf("Unequal Load balancing")
 	}
+}
 
-	
-	
+func TestDialTimeout(t *testing.T) {
+	const dialTimeout = 300 * time.Millisecond
+
+	proxyAddr := startProxyPoolWithTimeout(t, []string{"192.0.2.1:9999"}, dialTimeout)
+
+	startTime := time.Now()
+	clientConn, err := net.Dial("tcp", proxyAddr)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer clientConn.Close()
+
+	if err := clientConn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+
+	var buf [16]byte
+	n, err := clientConn.Read(buf[:])
+	elapsed := time.Since(startTime)
+
+	t.Logf("dial-timeout failure duration: %v (configured timeout=%v)", elapsed, dialTimeout)
+
+	if n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("expected clean close (0, io.EOF) after dial timeout, got (%d, %v)", n, err)
+	}
+	if elapsed < 250*time.Millisecond {
+		t.Fatalf("closed too quickly (%v < 250ms); likely immediate error instead of dial timeout", elapsed)
+	}
+	if elapsed > 1*time.Second {
+		t.Fatalf("dial timeout took too long (%v > 1s) for configured %v", elapsed, dialTimeout)
+	}
 }

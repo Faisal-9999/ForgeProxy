@@ -7,15 +7,31 @@ import (
 	"log"
 	"net"
 	"sync"
+	"time"
 )
 
 const copyBufferSize = 32 * 1024
 
-var backendPoolMutex sync.Mutex
-var scheduleIndex int = 0
+type Pool struct {
+	BackendPoolMutex *sync.Mutex
+	ScheduleIndex    int
+	Backends         []backend.Backend
+}
 
-func Listen(listenAddr string, backendAddr []string) error {
-	backendPool := backend.InitBackendPool(backendAddr)
+//This just sets up everything
+//the pool
+//the listner conn
+//the addres resolution
+func Listen(listenAddr string, backendAddr []string, dialTimeout *time.Duration) error {
+	backendPool := backend.InitBackendPool(backendAddr, len(backendAddr))
+
+	var backendMut sync.Mutex
+	
+	pool := &Pool{
+		BackendPoolMutex: &backendMut,
+		ScheduleIndex:    0,
+		Backends:         backendPool,
+	}
 
 	localAddr, err := net.ResolveTCPAddr("tcp", listenAddr)
 	if err != nil {
@@ -30,10 +46,10 @@ func Listen(listenAddr string, backendAddr []string) error {
 
 	defer ln.Close()
 
-	return Serve(ln, backendPool)
+	return Serve(ln, pool, *dialTimeout)
 }
 
-func Serve(ln *net.TCPListener, pool []backend.Backend) error {
+func Serve(ln *net.TCPListener, pool *Pool, dialTimeout time.Duration) error {
 	for {
 		clientConn, err := ln.AcceptTCP()
 		if err != nil {
@@ -44,7 +60,7 @@ func Serve(ln *net.TCPListener, pool []backend.Backend) error {
 			continue
 		}
 
-		backendAddr := schedule(pool, &backendPoolMutex, &scheduleIndex)
+		backendAddr := schedule(pool.Backends, pool.BackendPoolMutex, &pool.ScheduleIndex)
 
 		if backendAddr == nil {
 			log.Println("No healthy backends found in the pool")
@@ -52,31 +68,39 @@ func Serve(ln *net.TCPListener, pool []backend.Backend) error {
 			continue
 		}
 
-		go handleConnection(clientConn, *backendAddr)
+		go handleConnection(clientConn, *backendAddr, dialTimeout)
 	}
 }
 
-func handleConnection(clientConn *net.TCPConn, backendAddr string) {
+func handleConnection(clientConn *net.TCPConn, backendAddr string, dialTimeout time.Duration) {
 	defer clientConn.Close()
 
-	remoteAddr, err := net.ResolveTCPAddr("tcp", backendAddr)
-	if err != nil {
-		log.Println("resolve backend error:", err)
-		return
+	dialer := net.Dialer{
+		Timeout:   dialTimeout,
+		LocalAddr: nil,
 	}
 
-	backendConn, err := net.DialTCP("tcp", nil, remoteAddr)
+	backendConn, err := dialer.Dial("tcp", backendAddr)
+
 	if err != nil {
 		log.Println("dial backend error:", err)
 		return
 	}
+
 	defer backendConn.Close()
+
+	backendTCPConn, ok := backendConn.(*net.TCPConn)
+
+	if !ok {
+		log.Println("Client is a non-TCP connection: ", err)
+		return
+	}
 
 	var wg sync.WaitGroup
 	wg.Add(2)
 
-	go copyRoutine(clientConn, backendConn, &wg)
-	go copyRoutine(backendConn, clientConn, &wg)
+	go copyRoutine(clientConn, backendTCPConn, &wg)
+	go copyRoutine(backendTCPConn, clientConn, &wg)
 
 	wg.Wait()
 }
@@ -111,3 +135,4 @@ func copyRoutine(src, dst *net.TCPConn, wg *sync.WaitGroup) {
 		}
 	}
 }
+

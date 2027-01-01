@@ -7,6 +7,10 @@ import (
 
 func schedule(backends []backend.Backend, poolMutex *sync.Mutex, index *int) *string {
 
+	if len(backends) == 0 {
+		return nil
+	}
+
 	defer poolMutex.Unlock()
 	
 	poolMutex.Lock()
